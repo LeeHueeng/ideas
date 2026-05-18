@@ -1,0 +1,29 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+._*
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Packages/
+Package.resolved
+*.xcodeproj
+xcuserdata/
+*.xcuserstate
+*.xcworkspace
+DerivedData/
+
+# Build artifacts
+*.app
+*.dSYM.zip
+*.dSYM
+
+# Logs
+*.log
+/tmp/ideas.log
+
+# Misc
+.netrc
