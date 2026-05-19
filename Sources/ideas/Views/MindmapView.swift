@@ -66,7 +66,7 @@ struct MindmapView: View {
             } label: {
                 Label("실행 탭으로", systemImage: "play.rectangle")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(PrimaryActionButtonStyle())
             .padding(.top, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

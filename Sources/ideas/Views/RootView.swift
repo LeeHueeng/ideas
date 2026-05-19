@@ -22,5 +22,9 @@ struct RootView: View {
                 .environmentObject(appState)
                 .frame(minWidth: 720, minHeight: 480)
         }
+        .sheet(isPresented: $appState.showNewProjectSheet) {
+            NewProjectSheet()
+                .environmentObject(appState)
+        }
     }
 }

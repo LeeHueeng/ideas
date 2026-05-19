@@ -5,7 +5,9 @@ struct ActiveOperation: Identifiable, Hashable {
     let id = UUID()
     let kind: String      // "공고문 해석", "아이디어 조합", "최종 초안", "위키" …
     let cliName: String   // "Claude Code" etc.
-    let detail: String    // 추가 컨텍스트 (모델/역할/숫자 등)
+    /// Mutable so parallel ops can update the live "X/N 완료" progress text
+    /// without recreating the entry (which would reset the elapsed clock).
+    var detail: String
     let startedAt: Date
     let targetTab: ProjectTab?  // 클릭 시 점프할 탭
     /// Registry keys for the Process(es) backing this operation. For one-shot
@@ -52,6 +54,13 @@ final class ProjectDashboardModel: ObservableObject {
 
     func endOperation(_ id: UUID) {
         activeOperations.removeAll { $0.id == id }
+    }
+
+    /// Live progress update — used by parallel ops to show "3/5 완료" as each
+    /// child finishes. Doesn't touch the `startedAt` clock.
+    func updateOperationDetail(_ id: UUID, detail: String) {
+        guard let idx = activeOperations.firstIndex(where: { $0.id == id }) else { return }
+        activeOperations[idx].detail = detail
     }
 
     /// Shared by orchestrator + all one-shot CLI calls so the banner's stop
@@ -108,6 +117,9 @@ final class ProjectDashboardModel: ObservableObject {
         self.wikiManager = tempWiki
         self.orchestrator.processRegistry = processRegistry
         self.wikiOrchestrator.processRegistry = processRegistry
+        // Make sure the landing tab matches the project kind — competition
+        // projects open on 공고문, helper projects on 도우미.
+        self.tab = ProjectTab.tabs(for: project.kind).first ?? .announcement
     }
 
     func bind(appState: AppState) {
@@ -116,6 +128,18 @@ final class ProjectDashboardModel: ObservableObject {
         self.wikiManager = wiki
         self.wikiOrchestrator = WikiOrchestrator(wikiManager: wiki)
         self.wikiOrchestrator.processRegistry = processRegistry
+
+        // One-shot migration for helper projects created before the
+        // helperInput field was unified into announcement.rawText. Once
+        // moved, subsequent edits flow through the announcement model and
+        // all downstream code (prompts, mindmap, wiki) sees the memo.
+        if project.kind == .ideaHelper,
+           !project.helperInput.isEmpty,
+           project.announcement.rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            project.announcement.rawText = project.helperInput
+            project.helperInput = ""
+        }
+
         wiki.ensureLayout(for: project)
         if planItems.isEmpty {
             seedPlan(appState: appState)
@@ -155,19 +179,58 @@ final class ProjectDashboardModel: ObservableObject {
     // MARK: - File import
 
     func importAnnouncement(url: URL) {
-        do {
-            let text = try DocumentParser.readText(from: url)
-            let announcement = AnnouncementExtractor.extract(from: text, filename: url.lastPathComponent)
-            project.announcement = announcement
-            if let data = try? Data(contentsOf: url) {
-                _ = wikiManager?.ingestAnnouncementSource(data: data, filename: url.lastPathComponent, for: project)
+        // Run the parse off the main actor — image OCR through Vision can
+        // block for several hundred ms on a busy poster, which would otherwise
+        // stall the UI in `.fileImporter`'s completion callback.
+        let isImage = DocumentParser.imageExtensions.contains(url.pathExtension.lowercased())
+        if isImage {
+            statusMessage = "이미지 OCR 진행 중…"
+        }
+        let filename = url.lastPathComponent
+        Task { [weak self] in
+            do {
+                let text = try await Task.detached(priority: .userInitiated) {
+                    try DocumentParser.readText(from: url)
+                }.value
+                let data = try? Data(contentsOf: url)
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    let announcement = AnnouncementExtractor.extract(from: text, filename: filename)
+                    self.project.announcement = announcement
+                    if let data {
+                        _ = self.wikiManager?.ingestAnnouncementSource(data: data, filename: filename, for: self.project)
+                    }
+                    _ = self.wikiManager?.writeAnnouncementText(text, for: self.project)
+
+                    // Validation mode: the imported file IS the proposal we
+                    // want to evaluate. Stamp it as a FinalDraft too so the
+                    // user can hit 평가 추가 right away without re-importing
+                    // from the 최종 기획 tab.
+                    if self.project.kind == .validation {
+                        let baseTitle = (filename as NSString).deletingPathExtension
+                        let draft = FinalDraft(
+                            ideaID: nil,
+                            ideaTitle: baseTitle.isEmpty ? "(가져온 기획서)" : baseTitle,
+                            cliName: "가져옴",
+                            content: text
+                        )
+                        self.project.finalDrafts.insert(draft, at: 0)
+                    }
+
+                    self.persist()
+                    self.statusMessage = isImage
+                        ? "이미지 OCR 완료 (\(text.count)자)"
+                        : (self.project.kind == .validation
+                            ? "기획서를 불러왔습니다. 최종 기획 탭에도 추가됨."
+                            : "공고문을 불러왔습니다.")
+                    self.importErrorMessage = nil
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.importErrorMessage = "공고문 불러오기 실패: \(error.localizedDescription)"
+                    self?.statusMessage = ""
+                }
             }
-            _ = wikiManager?.writeAnnouncementText(text, for: project)
-            persist()
-            statusMessage = "공고문을 불러왔습니다."
-            importErrorMessage = nil
-        } catch {
-            importErrorMessage = "공고문 불러오기 실패: \(error.localizedDescription)"
         }
     }
 
@@ -350,6 +413,9 @@ final class ProjectDashboardModel: ObservableObject {
                 plan: planItems,
                 announcement: project.announcement,
                 projectID: project.id,
+                projectKind: project.kind,
+                techStack: project.techStack,
+                runNotes: project.runNotes,
                 workingDirectory: wikiManager?.projectRoot(for: project)
             )
             project.runs.append(contentsOf: runs)
@@ -404,7 +470,8 @@ final class ProjectDashboardModel: ObservableObject {
         let prompt = PromptBuilder.buildCombinePrompt(
             announcement: project.announcement,
             ideas: ideas,
-            role: role
+            role: role,
+            runNotes: project.runNotes
         )
         let request = CLIExecutionRequest(
             tool: chosenTool,
@@ -447,13 +514,15 @@ final class ProjectDashboardModel: ObservableObject {
         }
     }
 
+    /// Single-idea draft. Appends to `project.finalDrafts` rather than
+    /// overwriting — the user can keep multiple drafts side-by-side.
     func generateFinalDraft(for idea: Idea, tool: CLITool? = nil) async {
         let chosenTool = tool ?? appState?.cliTools.first(where: { $0.isEnabled })
         guard let chosenTool else {
             statusMessage = "사용 가능한 CLI가 없습니다."
             return
         }
-        let prompt = PromptBuilder.buildFinalDraftPrompt(announcement: project.announcement, idea: idea)
+        let prompt = PromptBuilder.buildFinalDraftPrompt(announcement: project.announcement, idea: idea, kind: project.kind, techStack: project.techStack, runNotes: project.runNotes)
         let request = CLIExecutionRequest(
             tool: chosenTool,
             prompt: prompt,
@@ -478,11 +547,286 @@ final class ProjectDashboardModel: ObservableObject {
             registryKey: procKey
         )
         if !exec.stdout.isEmpty {
-            project.finalDraft = exec.stdout
+            appendDraft(
+                content: exec.stdout,
+                sourceIdea: idea,
+                cliName: chosenTool.name
+            )
             persist()
-            statusMessage = "최종 초안을 갱신했습니다."
+            statusMessage = "최종 초안을 추가했습니다."
         } else {
             statusMessage = "초안 생성 실패: \(exec.stderr.prefix(120))"
+        }
+    }
+
+    /// Parallel: generate one draft per selected idea using the same CLI.
+    /// Each finished draft is appended as it arrives so the user sees the
+    /// Final Draft list growing in real time.
+    func generateFinalDraftsParallel(for ideas: [Idea], tool: CLITool) async {
+        guard !ideas.isEmpty else { return }
+        statusMessage = "\(tool.name)으로 \(ideas.count)개 초안 병렬 생성 중…"
+        // One umbrella op for the banner, plus per-idea registry keys so each
+        // child run can be stopped individually from the banner detail view.
+        let procKeys = ideas.map { _ in UUID() }
+        let opID = beginOperation(
+            kind: "최종 초안 × \(ideas.count)",
+            cliName: tool.name,
+            detail: "병렬",
+            targetTab: .finalDraft,
+            processKeys: procKeys
+        )
+        defer { endOperation(opID) }
+
+        let announcement = project.announcement
+        let kind = project.kind
+        let techStack = project.techStack
+        let runNotes = project.runNotes
+        let workingDir = wikiManager?.projectRoot(for: project)
+        let timeout = orchestrator.ideaTimeout
+        let adapter = CLIAdapterFactory.adapter(for: tool.kind)
+        let registry = processRegistry
+        let toolName = tool.name
+
+        // Stream results as each CLI finishes so the user immediately sees
+        // drafts populating the list, and the op's `detail` shows live
+        // "N/total 완료" progress.
+        let total = ideas.count
+        var added = 0
+        var completed = 0
+        await withTaskGroup(of: (Idea, String?).self) { group in
+            for (i, idea) in ideas.enumerated() {
+                let procKey = procKeys[i]
+                let toolCopy = tool
+                group.addTask {
+                    let prompt = PromptBuilder.buildFinalDraftPrompt(
+                        announcement: announcement,
+                        idea: idea,
+                        kind: kind,
+                        techStack: techStack,
+                        runNotes: runNotes
+                    )
+                    let req = CLIExecutionRequest(
+                        tool: toolCopy,
+                        prompt: prompt,
+                        timeout: timeout,
+                        workingDirectory: workingDir
+                    )
+                    let exec = await CLIExecutor.run(
+                        request: req,
+                        adapter: adapter,
+                        registry: registry,
+                        registryKey: procKey
+                    )
+                    return (idea, exec.stdout.isEmpty ? nil : exec.stdout)
+                }
+            }
+            for await (idea, content) in group {
+                completed += 1
+                if let content {
+                    appendDraft(content: content, sourceIdea: idea, cliName: toolName)
+                    added += 1
+                }
+                updateOperationDetail(opID, detail: "\(completed)/\(total) 완료")
+            }
+        }
+        if added > 0 { persist() }
+        statusMessage = "초안 \(added)/\(total) 완료"
+    }
+
+    /// Single helper to materialise a new FinalDraft and prepend it to the
+    /// project's list. Latest draft sits at the top.
+    private func appendDraft(content: String, sourceIdea: Idea?, cliName: String) {
+        let draft = FinalDraft(
+            ideaID: sourceIdea?.id,
+            ideaTitle: sourceIdea?.title.isEmpty == false
+                ? sourceIdea!.title
+                : (project.kind == .ideaHelper ? "메모 기반 초안" : "(제목 없음)"),
+            cliName: cliName,
+            roleName: sourceIdea?.sourceRole,
+            content: content
+        )
+        project.finalDrafts.insert(draft, at: 0)
+    }
+
+    /// 외부 파일(.md / .txt / .pdf / 이미지)을 읽어서 FinalDraft 한 건을
+    /// 만들어 추가한다. PDF·이미지는 `DocumentParser`가 OCR/추출까지 처리.
+    /// 반환값은 새로 만든 draft의 id — 호출자가 즉시 선택할 수 있게.
+    func importFinalDraft(url: URL) async -> UUID? {
+        let filename = url.lastPathComponent
+        let baseTitle = (filename as NSString).deletingPathExtension
+        let text = await Task.detached(priority: .userInitiated) { () -> String? in
+            try? DocumentParser.readText(from: url)
+        }.value
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        let draft = FinalDraft(
+            ideaID: nil,
+            ideaTitle: baseTitle.isEmpty ? "(가져온 초안)" : baseTitle,
+            cliName: "가져옴",
+            roleName: nil,
+            content: text
+        )
+        project.finalDrafts.insert(draft, at: 0)
+        persist()
+        statusMessage = "초안 \"\(draft.ideaTitle)\"을(를) 추가했습니다."
+        return draft.id
+    }
+
+    func deleteFinalDraft(_ id: UUID) {
+        project.finalDrafts.removeAll { $0.id == id }
+        // Cascade — the evaluations point at draftID, so they're orphaned
+        // unless we remove them too.
+        project.draftEvaluations.removeAll { $0.draftID == id }
+        persist()
+    }
+
+    func updateFinalDraftContent(id: UUID, content: String) {
+        guard let idx = project.finalDrafts.firstIndex(where: { $0.id == id }) else { return }
+        project.finalDrafts[idx].content = content
+        project.finalDrafts[idx].updatedAt = Date()
+        persist()
+    }
+
+    // MARK: - Draft evaluation (judges)
+
+    /// 동시 N명의 심사위원이 한 기획서를 채점하게 한다. 각 심사 결과는
+    /// `project.draftEvaluations`에 append되며, 한 명 끝날 때마다 UI가
+    /// 갱신되도록 main actor로 hop한다.
+    func evaluateDraftParallel(draft: FinalDraft, judges: [Role], tool: CLITool) async {
+        guard !judges.isEmpty else { return }
+        statusMessage = "\(judges.count)명의 심사위원이 평가 중…"
+        let procKeys = judges.map { _ in UUID() }
+        let opID = beginOperation(
+            kind: "초안 평가 × \(judges.count)",
+            cliName: tool.name,
+            detail: draft.ideaTitle,
+            targetTab: .finalDraft,
+            processKeys: procKeys
+        )
+        defer { endOperation(opID) }
+
+        let projectKind = project.kind
+        let criteria = project.judgeCriteria
+        let workingDir = wikiManager?.projectRoot(for: project)
+        let timeout = orchestrator.ideaTimeout
+        let adapter = CLIAdapterFactory.adapter(for: tool.kind)
+        let registry = processRegistry
+        let toolName = tool.name
+        // Pass either the full announcement summary (competition) or the
+        // raw memo (helper) so the judge has the same context the writer had.
+        let context: String = {
+            switch projectKind {
+            case .competition: return project.announcement.summaryBlock
+            case .ideaHelper:  return project.announcement.rawText
+            case .validation:  return project.announcement.rawText
+            }
+        }()
+        let draftSnapshot = draft
+
+        // Stream as each judge finishes — the user sees evaluation cards
+        // appearing live in the right pane and the op detail ticks up.
+        let total = judges.count
+        var completed = 0
+        var okCount = 0
+        await withTaskGroup(of: DraftEvaluation.self) { group in
+            for (i, role) in judges.enumerated() {
+                let procKey = procKeys[i]
+                let toolCopy = tool
+                group.addTask {
+                    let prompt = PromptBuilder.buildJudgePrompt(
+                        draft: draftSnapshot,
+                        role: role,
+                        criteria: criteria,
+                        kind: projectKind,
+                        announcementContext: context
+                    )
+                    let req = CLIExecutionRequest(
+                        tool: toolCopy,
+                        prompt: prompt,
+                        timeout: timeout,
+                        workingDirectory: workingDir
+                    )
+                    let exec = await CLIExecutor.run(
+                        request: req,
+                        adapter: adapter,
+                        registry: registry,
+                        registryKey: procKey
+                    )
+                    return JudgeResultParser.parse(
+                        rawOutput: exec.stdout,
+                        draftID: draftSnapshot.id,
+                        judgeRoleName: role.name,
+                        cliName: toolName,
+                        expectedCriteria: criteria
+                    )
+                }
+            }
+            for await ev in group {
+                completed += 1
+                project.draftEvaluations.append(ev)
+                if !ev.parseFailed { okCount += 1 }
+                updateOperationDetail(opID, detail: "\(completed)/\(total) 완료")
+            }
+        }
+        persist()
+        statusMessage = "평가 완료 (\(okCount)/\(total) 성공)"
+    }
+
+    func deleteEvaluation(_ id: UUID) {
+        project.draftEvaluations.removeAll { $0.id == id }
+        persist()
+    }
+
+    // MARK: - Idea helper mode
+
+    /// 아이디어 도우미용: 메모(이제 `announcement.rawText`에 통합)를 받아
+    /// CLI에게 기획서를 다듬도록 요청. 결과는 `project.finalDraft`에 저장.
+    func generateHelperDraft(tool: CLITool? = nil) async {
+        let memo = project.announcement.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !memo.isEmpty else {
+            statusMessage = "메모가 비어있습니다. 먼저 아이디어를 적어주세요."
+            return
+        }
+        let chosenTool = tool ?? appState?.cliTools.first(where: { $0.isEnabled })
+        guard let chosenTool else {
+            statusMessage = "사용 가능한 CLI가 없습니다."
+            return
+        }
+        let prompt = PromptBuilder.buildHelperDraftPrompt(
+            memo: project.announcement.rawText,
+            previousDraft: project.latestFinalDraft?.content,
+            runNotes: project.runNotes
+        )
+        let request = CLIExecutionRequest(
+            tool: chosenTool,
+            prompt: prompt,
+            timeout: orchestrator.ideaTimeout,
+            workingDirectory: wikiManager?.projectRoot(for: project)
+        )
+        let adapter = CLIAdapterFactory.adapter(for: chosenTool.kind)
+        statusMessage = "\(chosenTool.name)으로 기획서 작성 중…"
+        let procKey = UUID()
+        let opID = beginOperation(
+            kind: "기획서 작성",
+            cliName: chosenTool.name,
+            detail: "메모 \(memo.count)자",
+            targetTab: .finalDraft,
+            processKeys: [procKey]
+        )
+        defer { endOperation(opID) }
+        let exec = await CLIExecutor.run(
+            request: request,
+            adapter: adapter,
+            registry: processRegistry,
+            registryKey: procKey
+        )
+        if !exec.stdout.isEmpty {
+            appendDraft(content: exec.stdout, sourceIdea: nil, cliName: chosenTool.name)
+            persist()
+            statusMessage = "기획서 초안을 추가했습니다."
+        } else {
+            statusMessage = "기획서 생성 실패: \(exec.stderr.prefix(120))"
         }
     }
 

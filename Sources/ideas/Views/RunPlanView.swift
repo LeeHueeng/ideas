@@ -4,11 +4,13 @@ struct RunPlanView: View {
     @ObservedObject var dashboard: ProjectDashboardModel
     @EnvironmentObject var appState: AppState
     @State private var isExecuting = false
-    @State private var expandedRunIDs: Set<UUID> = []
+    @State private var notesExpanded: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            Divider()
+            notesSection
             Divider()
             HSplitView {
                 planList
@@ -16,7 +18,74 @@ struct RunPlanView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .onAppear {
+            // 노트가 이미 있으면 펼친 상태로 시작 — 사용자가 보고 인지하도록.
+            notesExpanded = !dashboard.project.runNotes.isEmpty
+        }
     }
+
+    /// Always-visible disclosure with a free-form direction memo. Embedded
+    /// into every idea / combine / draft prompt as a [방향성·참고사항] block
+    /// so the user doesn't have to repeat "광고 서비스를 붙이고 싶어" 같은
+    /// 맥락을 매번 메모/공고문에 끼워 넣을 필요가 없다.
+    private var notesSection: some View {
+        DisclosureGroup(isExpanded: $notesExpanded) {
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $dashboard.project.runNotes)
+                    .font(.callout)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 70, maxHeight: 130)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.18), lineWidth: 0.5))
+                if dashboard.project.runNotes.isEmpty {
+                    Text(notesPlaceholder)
+                        .font(.callout)
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 14)
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 12)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "lightbulb.fill")
+                    .foregroundStyle(.tint)
+                Text("방향성 · 참고사항")
+                    .font(.subheadline.weight(.semibold))
+                if !dashboard.project.runNotes.isEmpty {
+                    Text("(\(dashboard.project.runNotes.utf8.count) B)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer()
+                if !dashboard.project.runNotes.isEmpty && !notesExpanded {
+                    Text(dashboard.project.runNotes
+                            .replacingOccurrences(of: "\n", with: " ")
+                            .prefix(60))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .help("여기 적은 내용은 아이디어 생성·조합·기획서 작성 프롬프트에 모두 자동으로 들어갑니다.")
+    }
+
+    private let notesPlaceholder: String = """
+    예시:
+    - 광고 서비스를 붙이고 싶어요 (수익 모델 = B2C 무료 + B2B 광고)
+    - Swift / SwiftUI로 구현 가능해야 함
+    - 한국 시장 우선, 글로벌은 다음 단계
+    - "1주 안에 MVP" 같은 시간 제약
+    - "심사위원이 의료 비전공" 같은 발표 맥락
+
+    아이디어 생성·조합·기획서 작성에 모두 자동으로 반영됩니다.
+    """
 
     private var header: some View {
         HStack(spacing: 12) {
@@ -40,7 +109,6 @@ struct RunPlanView: View {
             }
             Button {
                 isExecuting = true
-                expandedRunIDs.removeAll()
                 Task {
                     await dashboard.executePlan()
                     isExecuting = false
@@ -56,7 +124,7 @@ struct RunPlanView: View {
                 }
             }
             .disabled(isExecuting)
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(PrimaryActionButtonStyle())
         }
         .padding(16)
     }
@@ -108,17 +176,7 @@ struct RunPlanView: View {
             ScrollView {
                 LazyVStack(spacing: 8) {
                     ForEach(dashboard.orchestrator.activeRuns) { run in
-                        RunRow(
-                            run: run,
-                            isExpanded: expandedRunIDs.contains(run.id),
-                            onToggle: {
-                                if expandedRunIDs.contains(run.id) {
-                                    expandedRunIDs.remove(run.id)
-                                } else {
-                                    expandedRunIDs.insert(run.id)
-                                }
-                            }
-                        )
+                        RunRow(run: run)
                     }
                     if dashboard.orchestrator.activeRuns.isEmpty {
                         Text("아직 실행 결과가 없습니다.")
@@ -195,56 +253,36 @@ private struct PlanRow: View {
 
 private struct RunRow: View {
     let run: Run
-    let isExpanded: Bool
-    let onToggle: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button(action: onToggle) {
-                HStack(spacing: 8) {
-                    statusIcon
-                    Text(run.cliName)
-                        .font(.subheadline.weight(.medium))
-                    Text("·")
-                    Text(run.roleName)
-                        .font(.subheadline)
+            HStack(spacing: 8) {
+                statusIcon
+                Text(run.cliName)
+                    .font(.subheadline.weight(.medium))
+                Text("·")
+                Text(run.roleName)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let dur = run.durationSeconds {
+                    Text(String(format: "%.1fs", dur))
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
-                    Spacer()
-                    if let dur = run.durationSeconds {
-                        Text(String(format: "%.1fs", dur))
+                } else if run.status == .running, let started = run.startedAt {
+                    TimelineView(.periodic(from: started, by: 0.5)) { _ in
+                        Text(String(format: "%.1fs", Date().timeIntervalSince(started)))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
-                    } else if run.status == .running, let started = run.startedAt {
-                        TimelineView(.periodic(from: started, by: 0.5)) { _ in
-                            Text(String(format: "%.1fs", Date().timeIntervalSince(started)))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
                     }
-                    if run.status == .running {
-                        Text("\(run.stdoutText.utf8.count) B")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
                 }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
 
+            // Logs intentionally hidden — the streamed stdout contained the
+            // full prompt context, which the user didn't want visible in this
+            // monitor. Errors stay because they're user-actionable.
             if let err = run.errorMessage {
                 Text(err).font(.caption).foregroundStyle(.red).lineLimit(2)
-            } else if !isExpanded && !run.stdoutText.isEmpty {
-                Text(run.stdoutText.suffix(160))
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-
-            if isExpanded {
-                LiveLogPane(run: run)
             }
         }
         .padding(10)
@@ -272,45 +310,3 @@ private struct RunRow: View {
     }
 }
 
-private struct LiveLogPane: View {
-    let run: Run
-    @State private var showStderr = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Text("실시간 로그")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(displayedText.utf8.count) B")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
-                Picker("", selection: $showStderr) {
-                    Text("stdout").tag(false)
-                    Text("stderr").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 160)
-            }
-            // Read-only NSTextView wrapper — virtualizes glyph layout so a
-            // 200 KB streaming log doesn't relayout from scratch on every
-            // chunk like `Text(...).textSelection(.enabled)` did.
-            ScrollableTextView(
-                text: displayedText.isEmpty ? "(아직 출력 없음)" : displayedText,
-                font: .monospacedSystemFont(ofSize: 11, weight: .regular),
-                autoScrollToBottom: true
-            )
-            .frame(minHeight: 120, maxHeight: 280)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(Color.black.opacity(0.06))
-            )
-        }
-        .padding(.top, 4)
-    }
-
-    private var displayedText: String {
-        showStderr ? run.stderrText : run.stdoutText
-    }
-}

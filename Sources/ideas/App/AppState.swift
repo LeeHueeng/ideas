@@ -9,6 +9,7 @@ final class AppState: ObservableObject {
     @Published var roles: [Role] = Role.defaults
     @Published var route: Route = .home
     @Published var showCLISettings: Bool = false
+    @Published var showNewProjectSheet: Bool = false
 
     let store: ProjectStore
     let cliRegistry: CLIRegistry
@@ -45,8 +46,17 @@ final class AppState: ObservableObject {
         }
     }
 
-    func createNewProject() {
-        let project = Project.new(name: "New Project")
+    /// Creates and opens a project of the given kind. The home/toolbar code
+    /// should pop up the kind picker first; pass the chosen kind here.
+    func createNewProject(kind: ProjectKind = .competition) {
+        let defaultName: String = {
+            switch kind {
+            case .competition: return "New Project"
+            case .ideaHelper:  return "아이디어 메모"
+            case .validation:  return "기획서 검증"
+            }
+        }()
+        let project = Project.new(name: defaultName, kind: kind)
         projects.insert(project, at: 0)
         store.save(project: project)
         selectedProjectID = project.id

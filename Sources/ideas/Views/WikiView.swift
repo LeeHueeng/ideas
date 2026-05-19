@@ -26,7 +26,11 @@ struct WikiView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .fileImporter(isPresented: $showReferenceImporter,
-                      allowedContentTypes: [.pdf, .plainText, .text, .rtf, UTType(filenameExtension: "md") ?? .plainText],
+                      allowedContentTypes: [
+                          .pdf, .plainText, .text, .rtf,
+                          UTType(filenameExtension: "md") ?? .plainText,
+                          .image, .png, .jpeg, .heic, .tiff
+                      ],
                       allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
@@ -162,7 +166,7 @@ struct WikiView: View {
                 .frame(maxWidth: .infinity)
             }
             .disabled(isRunning || selectedToolID == nil)
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(PrimaryActionButtonStyle())
             .controlSize(.large)
         }
         .padding(12)

@@ -36,7 +36,7 @@ struct CLIPickerSheet: View {
                 } label: {
                     Label(confirmLabel, systemImage: "play.fill")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PrimaryActionButtonStyle())
                 .disabled(selectedToolID == nil)
                 .keyboardShortcut(.defaultAction)
             }

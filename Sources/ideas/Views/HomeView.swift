@@ -35,12 +35,14 @@ private struct HomeHeader: View {
                 Label("CLI 설정", systemImage: "terminal")
             }
             Button {
-                appState.createNewProject()
+                appState.showNewProjectSheet = true
             } label: {
                 Label("새 프로젝트", systemImage: "plus")
             }
             .keyboardShortcut("n", modifiers: [.command])
-            .buttonStyle(.borderedProminent)
+            // Custom style — `.borderedProminent` drops its fill when the
+            // app is inactive, leaving a white label on a white background.
+            .buttonStyle(PrimaryActionButtonStyle())
         }
         .padding(20)
     }
@@ -57,10 +59,12 @@ private struct EmptyHomeView: View {
                 .font(.title2.weight(.medium))
             Text("공모전 공고문을 업로드해 첫 프로젝트를 시작하세요.")
                 .foregroundStyle(.secondary)
-            Button("새 프로젝트 만들기") {
-                appState.createNewProject()
+            Button {
+                appState.showNewProjectSheet = true
+            } label: {
+                Text("새 프로젝트 만들기")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(PrimaryActionButtonStyle(horizontalPadding: 14, verticalPadding: 8))
             .padding(.top, 8)
         }
     }
@@ -92,15 +96,28 @@ private struct ProjectCard: View {
     /// Prefer the announcement's competition title (대회명) as the primary
     /// headline — it is what the user actually recognises the project by.
     /// Fall back to the user-set project name only when no announcement has
-    /// been imported or parsed yet.
+    /// been imported or parsed yet. Helper projects don't have an
+    /// announcement, so they always show the user-set name.
     private var primaryTitle: String {
+        // Only competition pulls the announcement title up — helper and
+        // validation projects don't have a parsed 대회명, just user-given names.
+        if project.kind != .competition { return project.name }
         let a = project.announcement.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return a.isEmpty ? project.name : a
     }
 
     private var secondaryTitle: String? {
+        if project.kind != .competition { return nil }
         let a = project.announcement.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return a.isEmpty ? nil : project.name
+    }
+
+    private var kindBadge: (label: String, icon: String, color: Color) {
+        switch project.kind {
+        case .competition: return ("대회", "trophy.fill", .orange)
+        case .ideaHelper:  return ("도우미", "sparkles", .purple)
+        case .validation:  return ("검증", "checkmark.shield.fill", .blue)
+        }
     }
 
     var body: some View {
@@ -143,8 +160,26 @@ private struct ProjectCard: View {
                 .frame(width: 28)
             }
             HStack(spacing: 12) {
-                Label("\(project.ideas.count)", systemImage: "lightbulb")
-                Label("\(project.runs.count)", systemImage: "play.circle")
+                let badge = kindBadge
+                HStack(spacing: 4) {
+                    Image(systemName: badge.icon).font(.caption2)
+                    Text(badge.label).font(.caption2.weight(.medium))
+                }
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(Capsule().fill(badge.color.opacity(0.15)))
+                .foregroundStyle(badge.color)
+
+                if project.kind == .competition {
+                    Label("\(project.ideas.count)", systemImage: "lightbulb")
+                    Label("\(project.runs.count)", systemImage: "play.circle")
+                } else {
+                    Label(
+                        project.finalDrafts.isEmpty
+                            ? "초안 없음"
+                            : "초안 \(project.finalDrafts.count)개",
+                        systemImage: "doc.text"
+                    )
+                }
                 Spacer()
                 Text(project.updatedAt, style: .date)
                     .font(.caption)

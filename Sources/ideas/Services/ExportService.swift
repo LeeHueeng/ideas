@@ -35,10 +35,19 @@ struct ExportService {
             }
         }
 
-        if let draft = project.finalDraft, !draft.isEmpty {
+        if !project.finalDrafts.isEmpty {
             lines.append("## 최종 기획 초안")
             lines.append("")
-            lines.append(draft)
+            // Most recent first to match the in-app list ordering.
+            let sorted = project.finalDrafts.sorted { $0.updatedAt > $1.updatedAt }
+            for (i, draft) in sorted.enumerated() {
+                if sorted.count > 1 {
+                    lines.append("### \(i + 1). \(draft.ideaTitle) — \(draft.cliName)")
+                    lines.append("")
+                }
+                lines.append(draft.content)
+                lines.append("")
+            }
         }
         return lines.joined(separator: "\n")
     }

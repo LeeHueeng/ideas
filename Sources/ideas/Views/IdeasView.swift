@@ -8,6 +8,7 @@ struct IdeasView: View {
     @State private var onlyFavorites = false
     @State private var showingCombineSheet = false
     @State private var confirmingBulkDelete = false
+    @State private var showingBulkDraftPicker = false
 
     var body: some View {
         Group {
@@ -60,6 +61,20 @@ struct IdeasView: View {
                     selection.removeAll()
                 }
             )
+        }
+        .sheet(isPresented: $showingBulkDraftPicker) {
+            CLIPickerSheet(
+                title: "선택한 \(selection.count)개 아이디어의 초안 병렬 생성",
+                subtitle: "선택한 CLI 한 번으로 N개의 기획서를 동시에 만들어 최종 초안 탭에 쌓아둡니다. 진행 상황은 상단 LLM 배너에서 볼 수 있어요.",
+                confirmLabel: "병렬 생성"
+            ) { tool, _ in
+                let snapshot = filteredIdeas.filter { selection.contains($0.id) }
+                selection.removeAll()
+                dashboard.tab = .finalDraft
+                Task {
+                    await dashboard.generateFinalDraftsParallel(for: snapshot, tool: tool)
+                }
+            }
         }
         .confirmationDialog(
             "선택한 \(selection.count)개의 아이디어를 삭제하시겠습니까?",
@@ -145,6 +160,13 @@ struct IdeasView: View {
                         Label("삭제 \(selection.count)", systemImage: "trash")
                     }
                     .disabled(selection.isEmpty)
+                    Button {
+                        showingBulkDraftPicker = true
+                    } label: {
+                        Label("초안 \(selection.count)개 생성", systemImage: "text.book.closed")
+                    }
+                    .disabled(selection.isEmpty)
+                    .help("선택한 아이디어마다 기획서 초안을 병렬로 만듭니다.")
                     Button {
                         showingCombineSheet = true
                     } label: {
@@ -422,7 +444,7 @@ private struct IdeaDetailView: View {
                     }
                 }
                 .disabled(generatingDraft)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PrimaryActionButtonStyle())
                 .sheet(isPresented: $showingDraftPicker) {
                     CLIPickerSheet(
                         title: "최종 기획 초안 생성",
@@ -659,7 +681,7 @@ private struct CombineSheet: View {
             } label: {
                 Label("조합 실행", systemImage: "wand.and.stars")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(PrimaryActionButtonStyle())
             .disabled(selectedToolID == nil || ideas.count < 2)
             .keyboardShortcut(.defaultAction)
         }

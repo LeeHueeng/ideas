@@ -62,7 +62,7 @@ struct CLISettingsSheet: View {
                     appState.saveCLITools()
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PrimaryActionButtonStyle())
             }
             .padding(16)
         }

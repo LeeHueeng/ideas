@@ -7,20 +7,30 @@ enum ProjectTab: String, CaseIterable, Identifiable {
     case mindmap
     case wiki
     case finalDraft
-    case export
 
     var id: String { rawValue }
-    var label: String {
+
+    /// Generic label — used by anywhere that doesn't know the project kind
+    /// (e.g. operation banner targetTab). Most callers should use
+    /// `label(for:)` instead so the user sees "메모" in helper mode.
+    var label: String { label(for: .competition) }
+
+    func label(for kind: ProjectKind) -> String {
         switch self {
-        case .announcement: return "공고문"
-        case .run: return "실행"
-        case .ideas: return "아이디어"
-        case .mindmap: return "마인드맵"
-        case .wiki: return "위키"
-        case .finalDraft: return "최종 초안"
-        case .export: return "내보내기"
+        case .announcement:
+            switch kind {
+            case .competition: return "공고문"
+            case .ideaHelper:  return "메모"
+            case .validation:  return "기획서"
+            }
+        case .run:          return "실행"
+        case .ideas:        return "아이디어"
+        case .mindmap:      return "마인드맵"
+        case .wiki:         return "위키"
+        case .finalDraft:   return "최종 기획"
         }
     }
+
     var icon: String {
         switch self {
         case .announcement: return "doc.text"
@@ -29,8 +39,13 @@ enum ProjectTab: String, CaseIterable, Identifiable {
         case .mindmap: return "point.3.connected.trianglepath.dotted"
         case .wiki: return "books.vertical"
         case .finalDraft: return "text.book.closed"
-        case .export: return "square.and.arrow.up"
         }
+    }
+
+    /// Both kinds share the full pipeline. The export step is folded into
+    /// the 최종 기획 tab so we don't surface a redundant standalone tab.
+    static func tabs(for kind: ProjectKind) -> [ProjectTab] {
+        [.announcement, .run, .ideas, .mindmap, .wiki, .finalDraft]
     }
 }
 
@@ -119,17 +134,6 @@ private struct ProjectToolbar: View {
             .help("프로젝트 이름 수정")
 
             Spacer()
-
-            // Stays visible whether the user is on home or in a project, so
-            // they can always start a new project without going home first.
-            Button {
-                appState.createNewProject()
-            } label: {
-                Label("새 프로젝트", systemImage: "plus")
-            }
-            .keyboardShortcut("n", modifiers: [.command])
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
@@ -172,7 +176,7 @@ private struct RenameProjectSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button("저장") { save() }
                     .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PrimaryActionButtonStyle())
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
@@ -192,13 +196,13 @@ private struct ProjectSidebar: View {
     @ObservedObject var dashboard: ProjectDashboardModel
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            ForEach(ProjectTab.allCases) { tab in
+            ForEach(ProjectTab.tabs(for: dashboard.project.kind)) { tab in
                 Button {
                     dashboard.tab = tab
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: tab.icon).frame(width: 18)
-                        Text(tab.label)
+                        Text(tab.label(for: dashboard.project.kind))
                         Spacer()
                         if hasActivity(in: tab) {
                             ProgressView().controlSize(.small)
@@ -246,8 +250,6 @@ private struct ProjectContent: View {
                 WikiView(dashboard: dashboard)
             case .finalDraft:
                 FinalDraftView(dashboard: dashboard)
-            case .export:
-                ExportView(dashboard: dashboard)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -29,6 +29,9 @@ final class CLIOrchestrator: ObservableObject {
         plan: [RunPlanItem],
         announcement: Announcement,
         projectID: UUID,
+        projectKind: ProjectKind = .competition,
+        techStack: TechStack = TechStack(),
+        runNotes: String = "",
         workingDirectory: URL? = nil
     ) async -> (runs: [Run], ideas: [Idea]) {
         guard !plan.isEmpty else { return ([], []) }
@@ -39,7 +42,7 @@ final class CLIOrchestrator: ObservableObject {
         var seeded: [Run] = []
         for item in plan where item.enabled {
             var run = Run.newPending(projectID: projectID, cliTool: item.cliTool, role: item.role)
-            run.promptPreview = String(PromptBuilder.buildIdeaPrompt(announcement: announcement, role: item.role).prefix(280))
+            run.promptPreview = String(PromptBuilder.buildIdeaPrompt(announcement: announcement, role: item.role, kind: projectKind, techStack: techStack, runNotes: runNotes).prefix(280))
             run.status = .running
             run.startedAt = Date()
             seeded.append(run)
@@ -56,7 +59,7 @@ final class CLIOrchestrator: ObservableObject {
                 let runID = seeded[index].id
                 let tool = item.cliTool
                 let role = item.role
-                let prompt = PromptBuilder.buildIdeaPrompt(announcement: announcement, role: role)
+                let prompt = PromptBuilder.buildIdeaPrompt(announcement: announcement, role: role, kind: projectKind, techStack: techStack, runNotes: runNotes)
 
                 // Capture the chunk buffer directly so the closures don't have
                 // to hop to the main actor — they enqueue under a lock from
