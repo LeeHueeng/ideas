@@ -1,17 +1,34 @@
 import SwiftUI
 import AppKit
 
-@main
-struct IdeasApp: App {
-    @StateObject private var appState = AppState()
-
-    init() {
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
         // Without an .app bundle, macOS treats this as a background-only
         // executable and skips the Dock icon. Force a regular activation
         // policy so the app appears in the Dock and ⌘-Tab switcher.
-        NSApplication.shared.setActivationPolicy(.regular)
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        NSApp.setActivationPolicy(.regular)
+
+        // The bare executable has no .icns to read, so set the Dock /
+        // ⌘-Tab icon at runtime from the bundled image resource. This must
+        // happen after launch — setting it in App.init() is too early and
+        // the Dock tile ignores it.
+        if let url = Bundle.module.url(forResource: "AppIcon", withExtension: "png"),
+           let icon = NSImage(contentsOf: url) {
+            NSApp.applicationIconImage = icon
+            NSApp.dockTile.display()
+            FileHandle.standardError.write(Data("[icon] set from \(url.path)\n".utf8))
+        } else {
+            FileHandle.standardError.write(Data("[icon] AppIcon.png NOT found via Bundle.module\n".utf8))
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
     }
+}
+
+@main
+struct IdeasApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var appState = AppState()
 
     var body: some Scene {
         WindowGroup("ideas") {
