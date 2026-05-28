@@ -1,4 +1,6 @@
 import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 
 enum ProjectTab: String, CaseIterable, Identifiable {
     case announcement
@@ -93,6 +95,7 @@ private struct ProjectToolbar: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject var dashboard: ProjectDashboardModel
     @State private var showingRenameSheet = false
+    @State private var exportError: String?
 
     /// Title shown in the toolbar. Use the announcement's competition name
     /// when available so the header matches what the user sees on the home
@@ -133,6 +136,15 @@ private struct ProjectToolbar: View {
             .controlSize(.small)
             .help("프로젝트 이름 수정")
 
+            Button {
+                exportArchive()
+            } label: {
+                Label("내보내기", systemImage: "square.and.arrow.up")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("프로젝트 전체(아이디어·위키·원본)를 JSON 파일 하나로 저장")
+
             Spacer()
         }
         .padding(.horizontal, 18)
@@ -142,6 +154,39 @@ private struct ProjectToolbar: View {
                 dashboard.project.name = newName
                 dashboard.persist()
             }
+        }
+        .alert("내보내기 실패", isPresented: Binding(
+            get: { exportError != nil },
+            set: { if !$0 { exportError = nil } }
+        )) {
+            Button("확인", role: .cancel) {}
+        } message: {
+            Text(exportError ?? "")
+        }
+    }
+
+    /// Encode the whole project to JSON and hand it to the system save panel.
+    /// We use NSSavePanel directly (matching FinalDraftView) because stacking
+    /// SwiftUI `.fileExporter` modifiers on one view is flaky on macOS.
+    private func exportArchive() {
+        let project = dashboard.project
+        let data: Data
+        do {
+            data = try appState.exportArchiveData(for: project)
+        } catch {
+            exportError = "아카이브 생성 실패: \(error.localizedDescription)"
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = ProjectArchive.suggestedFilename(for: project)
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            exportError = "저장 실패: \(error.localizedDescription)"
         }
     }
 }

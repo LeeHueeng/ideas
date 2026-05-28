@@ -120,6 +120,43 @@ final class AppState: ObservableObject {
         cliRegistry.saveTools(cliTools)
     }
 
+    // MARK: - Project archive (full export / import)
+
+    /// Encode the whole project — `project.json` plus its wiki/raw files — into
+    /// a single self-contained JSON archive the user can save anywhere.
+    func exportArchiveData(for project: Project) throws -> Data {
+        try ProjectArchive.exportData(
+            project: project,
+            projectDirectory: store.directory(for: project)
+        )
+    }
+
+    /// Import a `.ideas.json` archive (or a bare `project.json`) as a new entry
+    /// in the home grid. To avoid clobbering an existing project, an archive
+    /// whose id is already present is given a fresh identity.
+    @discardableResult
+    func importProjectArchive(from url: URL) -> Result<Project, Error> {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            var (project, files) = try ProjectArchive.decode(data)
+            if projects.contains(where: { $0.id == project.id }) {
+                project.id = UUID()
+                project.name += " (가져옴)"
+            }
+            project.updatedAt = Date()
+            let dir = store.directory(for: project)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            ProjectArchive.writeFiles(files, into: dir)
+            store.save(project: project)
+            updateProjectInMemory(project)
+            return .success(project)
+        } catch {
+            return .failure(error)
+        }
+    }
+
     func currentProject() -> Project? {
         guard let id = selectedProjectID else { return nil }
         return projects.first(where: { $0.id == id })

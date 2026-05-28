@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct HomeView: View {
     @EnvironmentObject var appState: AppState
@@ -19,6 +20,9 @@ struct HomeView: View {
 
 private struct HomeHeader: View {
     @EnvironmentObject var appState: AppState
+    @State private var showingImporter = false
+    @State private var importError: String?
+
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
@@ -35,6 +39,12 @@ private struct HomeHeader: View {
                 Label("CLI 설정", systemImage: "terminal")
             }
             Button {
+                showingImporter = true
+            } label: {
+                Label("불러오기", systemImage: "square.and.arrow.down")
+            }
+            .help("내보낸 프로젝트(.ideas.json)를 새 프로젝트로 가져옵니다")
+            Button {
                 appState.showNewProjectSheet = true
             } label: {
                 Label("새 프로젝트", systemImage: "plus")
@@ -45,6 +55,30 @@ private struct HomeHeader: View {
             .buttonStyle(PrimaryActionButtonStyle())
         }
         .padding(20)
+        .fileImporter(
+            isPresented: $showingImporter,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                switch appState.importProjectArchive(from: url) {
+                case .success(let project): appState.openProject(project)
+                case .failure(let error):   importError = error.localizedDescription
+                }
+            case .failure(let error):
+                importError = error.localizedDescription
+            }
+        }
+        .alert("불러오기 실패", isPresented: Binding(
+            get: { importError != nil },
+            set: { if !$0 { importError = nil } }
+        )) {
+            Button("확인", role: .cancel) {}
+        } message: {
+            Text(importError ?? "")
+        }
     }
 }
 
